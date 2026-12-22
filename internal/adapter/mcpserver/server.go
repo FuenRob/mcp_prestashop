@@ -1,0 +1,202 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcp-prestashop/internal/domain"
+	"mcp-prestashop/internal/domain/catalog"
+	"mcp-prestashop/internal/domain/customer"
+	"mcp-prestashop/internal/domain/order"
+)
+
+// Services bundles all domain services required by the MCP server adapter.
+type Services struct {
+	Catalog  *catalog.Service
+	Customer *customer.Service
+	Order    *order.Service
+}
+
+// ShopContextInput provides optional per-call PrestaShop 9 multishop context overrides.
+type ShopContextInput struct {
+	ShopID      *int `json:"shopId,omitempty" jsonschema:"Optional PrestaShop multishop shop ID override for this call"`
+	ShopGroupID *int `json:"shopGroupId,omitempty" jsonschema:"Optional PrestaShop multishop shop group ID override for this call"`
+	AllShops    bool `json:"allShops,omitempty" jsonschema:"When true, runs this call in the all-shops multishop context"`
+}
+
+// Apply validates the multishop override fields and attaches them to ctx when present.
+func (in ShopContextInput) Apply(ctx context.Context) (context.Context, error) {
+	var sc domain.ShopContext
+	if in.ShopID != nil {
+		if *in.ShopID <= 0 {
+			return ctx, fmt.Errorf("%w: shopId must be greater than zero", domain.ErrValidation)
+		}
+		sc.ShopID = *in.ShopID
+	}
+	if in.ShopGroupID != nil {
+		if *in.ShopGroupID <= 0 {
+			return ctx, fmt.Errorf("%w: shopGroupId must be greater than zero", domain.ErrValidation)
+		}
+		sc.ShopGroupID = *in.ShopGroupID
+	}
+	sc.AllShops = in.AllShops
+
+	if err := sc.Validate(); err != nil {
+		return ctx, err
+	}
+	if !sc.IsZero() {
+		return domain.WithShopContext(ctx, sc), nil
+	}
+	return ctx, nil
+}
+
+// ListInput is the shared input schema for paginated PrestaShop 9 list tools.
+type ListInput struct {
+	Limit     *int              `json:"limit,omitempty" jsonschema:"Maximum number of items to return per page"`
+	Offset    *int              `json:"offset,omitempty" jsonschema:"Zero-based offset for pagination"`
+	OrderBy   string            `json:"orderBy,omitempty" jsonschema:"Field name to sort results by"`
+	SortOrder string            `json:"sortOrder,omitempty" jsonschema:"Sort direction: asc or desc"`
+	Filters   map[string]string `json:"filters,omitempty" jsonschema:"Key-value map of PrestaShop API filters (e.g. {\"name\": \"mug\"})"`
+	ShopContextInput
+}
+
+func (in ListInput) toDomain() domain.ListParams {
+	return domain.ListParams{
+		Limit:     in.Limit,
+		Offset:    in.Offset,
+		OrderBy:   in.OrderBy,
+		SortOrder: in.SortOrder,
+		Filters:   in.Filters,
+	}
+}
+
+// DeleteOutput is the structured confirmation returned by destructive delete tools.
+type DeleteOutput struct {
+	Deleted  bool   `json:"deleted"`
+	Resource string `json:"resource"`
+	ID       int    `json:"id"`
+	Mode     string `json:"mode,omitempty"`
+}
+
+// New constructs and configures the official MCP server with all PrestaShop 9 tools.
+func New(version string, services Services, logger *slog.Logger) *mcp.Server {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+
+	server := mcp.NewServer(&mcp.Implementation{
+		Name:    "mcp-prestashop",
+		Version: version,
+	}, nil)
+
+	server.AddReceivingMiddleware(loggingMiddleware(logger))
+
+	registerCatalogTools(server, services.Catalog)
+	registerCustomerTools(server, services.Customer)
+	registerOrderTools(server, services.Order)
+
+	return server
+}
+
+func loggingMiddleware(logger *slog.Logger) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			start := time.Now()
+			toolName := ""
+			if method == "tools/call" && mcp.HasParams(req) {
+				if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
+					toolName = params.Name
+				}
+			}
+
+			result, err := next(ctx, method, req)
+			duration := time.Since(start)
+
+			if method == "tools/call" {
+				if err != nil {
+					logger.ErrorContext(ctx, "mcp tool protocol error",
+						"tool", toolName,
+						"duration_ms", duration.Milliseconds(),
+						"error", err.Error(),
+					)
+					return result, err
+				}
+				if callRes, ok := result.(*mcp.CallToolResult); ok && callRes != nil && callRes.IsError {
+					logger.WarnContext(ctx, "mcp tool returned error",
+						"tool", toolName,
+						"duration_ms", duration.Milliseconds(),
+					)
+					return result, nil
+				}
+				logger.InfoContext(ctx, "mcp tool call completed",
+					"tool", toolName,
+					"duration_ms", duration.Milliseconds(),
+				)
+				return result, nil
+			}
+
+			if err != nil {
+				logger.ErrorContext(ctx, "mcp request failed",
+					"method", method,
+					"duration_ms", duration.Milliseconds(),
+					"error", err.Error(),
+				)
+			} else {
+				logger.DebugContext(ctx, "mcp request completed",
+					"method", method,
+					"duration_ms", duration.Milliseconds(),
+				)
+			}
+			return result, err
+		}
+	}
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func readAnnotations(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    true,
+		IdempotentHint:  true,
+		DestructiveHint: boolPtr(false),
+		OpenWorldHint:   boolPtr(true),
+	}
+}
+
+func createAnnotations(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		IdempotentHint:  false,
+		DestructiveHint: boolPtr(false),
+		OpenWorldHint:   boolPtr(true),
+	}
+}
+
+func updateAnnotations(title string, idempotent bool) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		IdempotentHint:  idempotent,
+		DestructiveHint: boolPtr(false),
+		OpenWorldHint:   boolPtr(true),
+	}
+}
+
+func deleteAnnotations(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		IdempotentHint:  false,
+		DestructiveHint: boolPtr(true),
+		OpenWorldHint:   boolPtr(true),
+	}
+}

@@ -1,0 +1,368 @@
+package config
+
+import (
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mapLookup(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		val, ok := values[key]
+		return val, ok
+	}
+}
+
+func TestLoadFromLookup_DefaultsAndNormalization(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		baseURL     string
+		wantBaseURL string
+	}{
+		{
+			name:        "plain base url",
+			baseURL:     "https://shop.example.com",
+			wantBaseURL: "https://shop.example.com",
+		},
+		{
+			name:        "trailing slashes stripped",
+			baseURL:     "https://shop.example.com///",
+			wantBaseURL: "https://shop.example.com",
+		},
+		{
+			name:        "admin-api suffix stripped",
+			baseURL:     "https://shop.example.com/admin-api",
+			wantBaseURL: "https://shop.example.com",
+		},
+		{
+			name:        "admin-api suffix with trailing slash and subpath",
+			baseURL:     "https://shop.example.com/store/admin-api/",
+			wantBaseURL: "https://shop.example.com/store",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := LoadFromLookup(mapLookup(map[string]string{
+				"PRESTASHOP_BASE_URL":      tc.baseURL,
+				"PRESTASHOP_CLIENT_ID":     "cid",
+				"PRESTASHOP_CLIENT_SECRET": "csecret",
+			}))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.BaseURL != tc.wantBaseURL {
+				t.Errorf("BaseURL = %q, want %q", cfg.BaseURL, tc.wantBaseURL)
+			}
+			if cfg.Timeout != DefaultTimeout {
+				t.Errorf("Timeout = %v, want %v", cfg.Timeout, DefaultTimeout)
+			}
+			if cfg.ReadOnly {
+				t.Errorf("ReadOnly = true, want false")
+			}
+			if cfg.InsecureTLS {
+				t.Errorf("InsecureTLS = true, want false")
+			}
+			if cfg.LogLevel != slog.LevelInfo {
+				t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, slog.LevelInfo)
+			}
+			if cfg.ShopID != 0 {
+				t.Errorf("ShopID = %d, want 0", cfg.ShopID)
+			}
+			if cfg.ShopGroupID != 0 {
+				t.Errorf("ShopGroupID = %d, want 0", cfg.ShopGroupID)
+			}
+			if cfg.AllShops {
+				t.Errorf("AllShops = true, want false")
+			}
+			if !reflect.DeepEqual(cfg.Scopes, DefaultScopes) {
+				t.Errorf("Scopes = %v, want %v", cfg.Scopes, DefaultScopes)
+			}
+		})
+	}
+}
+
+func TestLoadFromLookup_ReadOnlyDefaultScopes(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+		"PRESTASHOP_CLIENT_ID":     "cid",
+		"PRESTASHOP_CLIENT_SECRET": "csecret",
+		"PRESTASHOP_READ_ONLY":     "true",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.ReadOnly {
+		t.Fatalf("ReadOnly = false, want true")
+	}
+	if !reflect.DeepEqual(cfg.Scopes, DefaultReadOnlyScopes) {
+		t.Errorf("Scopes = %v, want %v", cfg.Scopes, DefaultReadOnlyScopes)
+	}
+}
+
+func TestLoadFromLookup_CustomOptions(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := LoadFromLookup(mapLookup(map[string]string{
+		"PRESTASHOP_BASE_URL":      "http://localhost:8080",
+		"PRESTASHOP_CLIENT_ID":     "cid",
+		"PRESTASHOP_CLIENT_SECRET": "csecret",
+		"PRESTASHOP_SCOPES":        "product_read, category_read product_read",
+		"PRESTASHOP_TIMEOUT":       "45s",
+		"PRESTASHOP_INSECURE_TLS":  "true",
+		"LOG_LEVEL":                "DEBUG",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantScopes := []string{"product_read", "category_read"}
+	if !reflect.DeepEqual(cfg.Scopes, wantScopes) {
+		t.Errorf("Scopes = %v, want %v", cfg.Scopes, wantScopes)
+	}
+	if cfg.Timeout != 45*time.Second {
+		t.Errorf("Timeout = %v, want 45s", cfg.Timeout)
+	}
+	if !cfg.InsecureTLS {
+		t.Errorf("InsecureTLS = false, want true")
+	}
+	if cfg.LogLevel != slog.LevelDebug {
+		t.Errorf("LogLevel = %v, want debug", cfg.LogLevel)
+	}
+}
+
+func TestLoadFromLookup_MultishopOptions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		extraEnv        map[string]string
+		wantShopID      int
+		wantShopGroupID int
+		wantAllShops    bool
+	}{
+		{
+			name:       "shop id",
+			extraEnv:   map[string]string{"PRESTASHOP_SHOP_ID": "2"},
+			wantShopID: 2,
+		},
+		{
+			name:            "shop group id",
+			extraEnv:        map[string]string{"PRESTASHOP_SHOP_GROUP_ID": "3"},
+			wantShopGroupID: 3,
+		},
+		{
+			name:         "all shops enabled",
+			extraEnv:     map[string]string{"PRESTASHOP_ALL_SHOPS": "true"},
+			wantAllShops: true,
+		},
+		{
+			name:     "all shops explicitly false with shop id",
+			extraEnv: map[string]string{"PRESTASHOP_SHOP_ID": "1", "PRESTASHOP_ALL_SHOPS": "false"},
+			wantShopID: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "cid",
+				"PRESTASHOP_CLIENT_SECRET": "csecret",
+			}
+			for k, v := range tc.extraEnv {
+				env[k] = v
+			}
+
+			cfg, err := LoadFromLookup(mapLookup(env))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.ShopID != tc.wantShopID {
+				t.Errorf("ShopID = %d, want %d", cfg.ShopID, tc.wantShopID)
+			}
+			if cfg.ShopGroupID != tc.wantShopGroupID {
+				t.Errorf("ShopGroupID = %d, want %d", cfg.ShopGroupID, tc.wantShopGroupID)
+			}
+			if cfg.AllShops != tc.wantAllShops {
+				t.Errorf("AllShops = %v, want %v", cfg.AllShops, tc.wantAllShops)
+			}
+		})
+	}
+}
+
+func TestLoadFromLookup_ValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{
+			name:    "missing base url",
+			env:     map[string]string{"PRESTASHOP_CLIENT_ID": "a", "PRESTASHOP_CLIENT_SECRET": "b"},
+			wantErr: "PRESTASHOP_BASE_URL",
+		},
+		{
+			name:    "invalid scheme",
+			env:     map[string]string{"PRESTASHOP_BASE_URL": "ftp://shop.example.com", "PRESTASHOP_CLIENT_ID": "a", "PRESTASHOP_CLIENT_SECRET": "b"},
+			wantErr: "scheme",
+		},
+		{
+			name:    "missing client id",
+			env:     map[string]string{"PRESTASHOP_BASE_URL": "https://shop.example.com", "PRESTASHOP_CLIENT_SECRET": "b"},
+			wantErr: "PRESTASHOP_CLIENT_ID",
+		},
+		{
+			name:    "missing client secret",
+			env:     map[string]string{"PRESTASHOP_BASE_URL": "https://shop.example.com", "PRESTASHOP_CLIENT_ID": "a"},
+			wantErr: "PRESTASHOP_CLIENT_SECRET",
+		},
+		{
+			name: "invalid timeout format",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_TIMEOUT":       "not-a-duration",
+			},
+			wantErr: "PRESTASHOP_TIMEOUT",
+		},
+		{
+			name: "non-positive timeout",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_TIMEOUT":       "0s",
+			},
+			wantErr: "greater than zero",
+		},
+		{
+			name: "invalid read only bool",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_READ_ONLY":     "nope",
+			},
+			wantErr: "PRESTASHOP_READ_ONLY",
+		},
+		{
+			name: "invalid log level",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"LOG_LEVEL":                "verbose",
+			},
+			wantErr: "LOG_LEVEL",
+		},
+		{
+			name: "non-numeric shop id",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_ID":       "abc",
+			},
+			wantErr: "PRESTASHOP_SHOP_ID",
+		},
+		{
+			name: "zero shop id",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_ID":       "0",
+			},
+			wantErr: "PRESTASHOP_SHOP_ID must be greater than zero",
+		},
+		{
+			name: "negative shop group id",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_GROUP_ID": "-1",
+			},
+			wantErr: "PRESTASHOP_SHOP_GROUP_ID must be greater than zero",
+		},
+		{
+			name: "invalid all shops bool",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_ALL_SHOPS":     "yes-please",
+			},
+			wantErr: "PRESTASHOP_ALL_SHOPS",
+		},
+		{
+			name: "conflicting shop id and shop group id",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_ID":       "1",
+				"PRESTASHOP_SHOP_GROUP_ID": "2",
+			},
+			wantErr: "at most one of PRESTASHOP_SHOP_ID, PRESTASHOP_SHOP_GROUP_ID, or PRESTASHOP_ALL_SHOPS",
+		},
+		{
+			name: "conflicting shop id and all shops",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_ID":       "1",
+				"PRESTASHOP_ALL_SHOPS":     "true",
+			},
+			wantErr: "at most one of PRESTASHOP_SHOP_ID, PRESTASHOP_SHOP_GROUP_ID, or PRESTASHOP_ALL_SHOPS",
+		},
+		{
+			name: "conflicting shop group id and all shops",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_GROUP_ID": "2",
+				"PRESTASHOP_ALL_SHOPS":     "true",
+			},
+			wantErr: "at most one of PRESTASHOP_SHOP_ID, PRESTASHOP_SHOP_GROUP_ID, or PRESTASHOP_ALL_SHOPS",
+		},
+		{
+			name: "all three multishop options set",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_SHOP_ID":       "1",
+				"PRESTASHOP_SHOP_GROUP_ID": "2",
+				"PRESTASHOP_ALL_SHOPS":     "true",
+			},
+			wantErr: "at most one of PRESTASHOP_SHOP_ID, PRESTASHOP_SHOP_GROUP_ID, or PRESTASHOP_ALL_SHOPS",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := LoadFromLookup(mapLookup(tc.env))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
