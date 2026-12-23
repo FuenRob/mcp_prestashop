@@ -65,6 +65,9 @@ func TestLoadFromLookup_DefaultsAndNormalization(t *testing.T) {
 			if cfg.ReadOnly {
 				t.Errorf("ReadOnly = true, want false")
 			}
+			if cfg.DryRun {
+				t.Errorf("DryRun = true, want false")
+			}
 			if cfg.InsecureTLS {
 				t.Errorf("InsecureTLS = true, want false")
 			}
@@ -79,6 +82,21 @@ func TestLoadFromLookup_DefaultsAndNormalization(t *testing.T) {
 			}
 			if cfg.AllShops {
 				t.Errorf("AllShops = true, want false")
+			}
+			if cfg.Transport != DefaultTransport {
+				t.Errorf("Transport = %q, want %q", cfg.Transport, DefaultTransport)
+			}
+			if cfg.HTTPAddr != DefaultHTTPAddr {
+				t.Errorf("HTTPAddr = %q, want %q", cfg.HTTPAddr, DefaultHTTPAddr)
+			}
+			if cfg.HTTPPath != DefaultHTTPPath {
+				t.Errorf("HTTPPath = %q, want %q", cfg.HTTPPath, DefaultHTTPPath)
+			}
+			if cfg.HTTPAuthToken != "" {
+				t.Errorf("HTTPAuthToken = %q, want empty", cfg.HTTPAuthToken)
+			}
+			if cfg.HTTPStateless {
+				t.Errorf("HTTPStateless = true, want false")
 			}
 			if !reflect.DeepEqual(cfg.Scopes, DefaultScopes) {
 				t.Errorf("Scopes = %v, want %v", cfg.Scopes, DefaultScopes)
@@ -134,6 +152,93 @@ func TestLoadFromLookup_CustomOptions(t *testing.T) {
 	}
 	if cfg.LogLevel != slog.LevelDebug {
 		t.Errorf("LogLevel = %v, want debug", cfg.LogLevel)
+	}
+}
+
+func TestLoadFromLookup_DryRunAndTransportOptions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		extraEnv      map[string]string
+		wantDryRun    bool
+		wantTransport string
+		wantHTTPAddr  string
+		wantHTTPPath  string
+		wantAuthToken string
+		wantStateless bool
+	}{
+		{
+			name:          "explicit stdio uppercase with dry run",
+			extraEnv:      map[string]string{"MCP_TRANSPORT": "  STDIO ", "PRESTASHOP_DRY_RUN": "true"},
+			wantDryRun:    true,
+			wantTransport: TransportStdio,
+			wantHTTPAddr:  DefaultHTTPAddr,
+			wantHTTPPath:  DefaultHTTPPath,
+		},
+		{
+			name: "http transport with custom addr, normalized path, token, stateless",
+			extraEnv: map[string]string{
+				"MCP_TRANSPORT":       "HTTP",
+				"MCP_HTTP_ADDR":       "0.0.0.0:9090",
+				"MCP_HTTP_PATH":       "api/mcp",
+				"MCP_HTTP_AUTH_TOKEN": "  secret-token-123  ",
+				"MCP_HTTP_STATELESS":  "true",
+			},
+			wantDryRun:    false,
+			wantTransport: TransportHTTP,
+			wantHTTPAddr:  "0.0.0.0:9090",
+			wantHTTPPath:  "/api/mcp",
+			wantAuthToken: "secret-token-123",
+			wantStateless: true,
+		},
+		{
+			name: "http path already has leading slash",
+			extraEnv: map[string]string{
+				"MCP_TRANSPORT": "http",
+				"MCP_HTTP_PATH": " /custom-mcp ",
+			},
+			wantTransport: TransportHTTP,
+			wantHTTPAddr:  DefaultHTTPAddr,
+			wantHTTPPath:  "/custom-mcp",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "cid",
+				"PRESTASHOP_CLIENT_SECRET": "csecret",
+			}
+			for k, v := range tc.extraEnv {
+				env[k] = v
+			}
+
+			cfg, err := LoadFromLookup(mapLookup(env))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.DryRun != tc.wantDryRun {
+				t.Errorf("DryRun = %v, want %v", cfg.DryRun, tc.wantDryRun)
+			}
+			if cfg.Transport != tc.wantTransport {
+				t.Errorf("Transport = %q, want %q", cfg.Transport, tc.wantTransport)
+			}
+			if cfg.HTTPAddr != tc.wantHTTPAddr {
+				t.Errorf("HTTPAddr = %q, want %q", cfg.HTTPAddr, tc.wantHTTPAddr)
+			}
+			if cfg.HTTPPath != tc.wantHTTPPath {
+				t.Errorf("HTTPPath = %q, want %q", cfg.HTTPPath, tc.wantHTTPPath)
+			}
+			if cfg.HTTPAuthToken != tc.wantAuthToken {
+				t.Errorf("HTTPAuthToken = %q, want %q", cfg.HTTPAuthToken, tc.wantAuthToken)
+			}
+			if cfg.HTTPStateless != tc.wantStateless {
+				t.Errorf("HTTPStateless = %v, want %v", cfg.HTTPStateless, tc.wantStateless)
+			}
+		})
 	}
 }
 
@@ -255,6 +360,36 @@ func TestLoadFromLookup_ValidationErrors(t *testing.T) {
 				"PRESTASHOP_READ_ONLY":     "nope",
 			},
 			wantErr: "PRESTASHOP_READ_ONLY",
+		},
+		{
+			name: "invalid dry run bool",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_DRY_RUN":       "sometimes",
+			},
+			wantErr: "PRESTASHOP_DRY_RUN",
+		},
+		{
+			name: "invalid transport",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"MCP_TRANSPORT":            "sse",
+			},
+			wantErr: "MCP_TRANSPORT",
+		},
+		{
+			name: "invalid http stateless bool",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"MCP_HTTP_STATELESS":       "invalid",
+			},
+			wantErr: "MCP_HTTP_STATELESS",
 		},
 		{
 			name: "invalid log level",

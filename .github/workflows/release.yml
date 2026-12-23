@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Build cross-platform archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          mkdir -p dist
+
+          targets=(
+            "linux amd64 tar.gz"
+            "linux arm64 tar.gz"
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+            "windows amd64 zip"
+            "windows arm64 zip"
+          )
+
+          for target in "${targets[@]}"; do
+            read -r GOOS GOARCH FORMAT <<< "${target}"
+            BIN_NAME="mcp-prestashop"
+            if [ "${GOOS}" = "windows" ]; then
+              BIN_NAME="mcp-prestashop.exe"
+            fi
+
+            STAGE_DIR="stage/${GOOS}_${GOARCH}"
+            mkdir -p "${STAGE_DIR}"
+
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
+              -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "${STAGE_DIR}/${BIN_NAME}" \
+              ./cmd/mcp-prestashop
+
+            cp README.md .env.example "${STAGE_DIR}/"
+
+            ARCHIVE_BASE="mcp-prestashop_${VERSION}_${GOOS}_${GOARCH}"
+            if [ "${FORMAT}" = "tar.gz" ]; then
+              tar -C "${STAGE_DIR}" -czf "dist/${ARCHIVE_BASE}.tar.gz" "${BIN_NAME}" README.md .env.example
+            else
+              (cd "${STAGE_DIR}" && zip -q "../../dist/${ARCHIVE_BASE}.zip" "${BIN_NAME}" README.md .env.example)
+            fi
+          done
+
+          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --generate-notes \
+            --title "${GITHUB_REF_NAME}"

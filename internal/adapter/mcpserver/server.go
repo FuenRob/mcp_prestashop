@@ -15,11 +15,60 @@ import (
 	"mcp-prestashop/internal/domain/order"
 )
 
+const dryRunMessage = "Dry-run enabled: no changes were sent to PrestaShop."
+
 // Services bundles all domain services required by the MCP server adapter.
 type Services struct {
 	Catalog  *catalog.Service
 	Customer *customer.Service
 	Order    *order.Service
+}
+
+// Options configures optional runtime guardrails for the MCP server adapter.
+type Options struct {
+	ReadOnly      bool
+	DefaultDryRun bool
+}
+
+// DryRunInput provides an optional per-call dry-run override for mutating tools.
+type DryRunInput struct {
+	DryRun *bool `json:"dryRun,omitempty" jsonschema:"When true, validates inputs and returns a preview without sending any write request to PrestaShop"`
+}
+
+// Effective resolves whether dry-run mode is active for a call using defaultDryRun when omitted.
+func (in DryRunInput) Effective(defaultDryRun bool) bool {
+	if in.DryRun != nil {
+		return *in.DryRun
+	}
+	return defaultDryRun
+}
+
+// DryRunOutput is returned by mutating tools when dry-run mode prevents sending writes to PrestaShop.
+type DryRunOutput struct {
+	DryRun      bool                `json:"dryRun"`
+	Tool        string              `json:"tool"`
+	Method      string              `json:"method"`
+	Path        string              `json:"path"`
+	ShopContext *domain.ShopContext `json:"shopContext,omitempty"`
+	Payload     any                 `json:"payload,omitempty"`
+	Message     string              `json:"message"`
+}
+
+func newDryRunOutput(ctx context.Context, tool, method, path string, payload any) DryRunOutput {
+	var shopCtx *domain.ShopContext
+	if sc, ok := domain.ShopContextFrom(ctx); ok && !sc.IsZero() {
+		scCopy := sc
+		shopCtx = &scCopy
+	}
+	return DryRunOutput{
+		DryRun:      true,
+		Tool:        tool,
+		Method:      method,
+		Path:        path,
+		ShopContext: shopCtx,
+		Payload:     payload,
+		Message:     dryRunMessage,
+	}
 }
 
 // ShopContextInput provides optional per-call PrestaShop 9 multishop context overrides.
@@ -83,8 +132,13 @@ type DeleteOutput struct {
 	Mode     string `json:"mode,omitempty"`
 }
 
-// New constructs and configures the official MCP server with all PrestaShop 9 tools.
+// New constructs and configures the official MCP server with default runtime options.
 func New(version string, services Services, logger *slog.Logger) *mcp.Server {
+	return NewWithOptions(version, services, Options{}, logger)
+}
+
+// NewWithOptions constructs and configures the official MCP server with explicit runtime options.
+func NewWithOptions(version string, services Services, opts Options, logger *slog.Logger) *mcp.Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -96,9 +150,9 @@ func New(version string, services Services, logger *slog.Logger) *mcp.Server {
 
 	server.AddReceivingMiddleware(loggingMiddleware(logger))
 
-	registerCatalogTools(server, services.Catalog)
-	registerCustomerTools(server, services.Customer)
-	registerOrderTools(server, services.Order)
+	registerCatalogTools(server, services.Catalog, opts)
+	registerCustomerTools(server, services.Customer, opts)
+	registerOrderTools(server, services.Order, opts)
 
 	return server
 }

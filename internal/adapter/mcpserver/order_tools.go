@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -29,6 +31,7 @@ type updateOrderReturnInput struct {
 	OrderReturnID      int `json:"orderReturnId" jsonschema:"PrestaShop numeric order return (RMA) ID to update"`
 	OrderReturnStateID int `json:"orderReturnStateId" jsonschema:"Target order return state ID"`
 	ShopContextInput
+	DryRunInput
 }
 
 type orderMessageIDInput struct {
@@ -36,7 +39,8 @@ type orderMessageIDInput struct {
 	ShopContextInput
 }
 
-func registerOrderTools(server *mcp.Server, svc *order.Service) {
+func registerOrderTools(server *mcp.Server, svc *order.Service, opts Options) {
+	readOnly := opts.ReadOnly || svc.ReadOnly()
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "list_customer_orders",
 		Description: "List orders placed by a specific PrestaShop 9 customer (GET /customers/{customerId}/orders).",
@@ -100,14 +104,24 @@ func registerOrderTools(server *mcp.Server, svc *order.Service) {
 		Name:        "update_order_return",
 		Description: "Update the state of a PrestaShop 9 order return (RMA) by orderReturnId.",
 		Annotations: updateAnnotations("Update Order Return", true),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateOrderReturnInput) (*mcp.CallToolResult, order.OrderReturn, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateOrderReturnInput) (*mcp.CallToolResult, any, error) {
 		ctx, err := in.Apply(ctx)
 		if err != nil {
-			return nil, order.OrderReturn{}, err
+			return nil, nil, err
 		}
-		res, err := svc.UpdateOrderReturn(ctx, in.OrderReturnID, order.UpdateOrderReturnInput{
+		if readOnly {
+			return nil, nil, domain.ErrReadOnlyMode
+		}
+		payload := order.UpdateOrderReturnInput{
 			OrderReturnStateID: in.OrderReturnStateID,
-		})
+		}
+		if err := order.ValidateUpdateOrderReturnInput(in.OrderReturnID, payload); err != nil {
+			return nil, nil, err
+		}
+		if in.Effective(opts.DefaultDryRun) {
+			return nil, newDryRunOutput(ctx, "update_order_return", http.MethodPatch, fmt.Sprintf("/order-returns/%d", in.OrderReturnID), payload), nil
+		}
+		res, err := svc.UpdateOrderReturn(ctx, in.OrderReturnID, payload)
 		return nil, res, err
 	})
 

@@ -21,6 +21,22 @@ func NewService(repo Repository, readOnly bool) *Service {
 	}
 }
 
+// ReadOnly reports whether write operations are disabled for this service.
+func (s *Service) ReadOnly() bool {
+	return s.readOnly
+}
+
+// ValidateUpdateOrderReturnInput validates inputs for updating an order return state.
+func ValidateUpdateOrderReturnInput(orderReturnID int, input UpdateOrderReturnInput) error {
+	if orderReturnID <= 0 {
+		return fmt.Errorf("%w: orderReturnId must be greater than zero", domain.ErrValidation)
+	}
+	if input.OrderReturnStateID <= 0 {
+		return fmt.Errorf("%w: orderReturnStateId must be greater than zero", domain.ErrValidation)
+	}
+	return nil
+}
+
 // ListCustomerOrders lists orders placed by a specific customer.
 func (s *Service) ListCustomerOrders(ctx context.Context, customerID int) ([]CustomerOrder, error) {
 	if customerID <= 0 {
@@ -58,11 +74,8 @@ func (s *Service) UpdateOrderReturn(ctx context.Context, orderReturnID int, inpu
 	if s.readOnly {
 		return OrderReturn{}, domain.ErrReadOnlyMode
 	}
-	if orderReturnID <= 0 {
-		return OrderReturn{}, fmt.Errorf("%w: orderReturnId must be greater than zero", domain.ErrValidation)
-	}
-	if input.OrderReturnStateID <= 0 {
-		return OrderReturn{}, fmt.Errorf("%w: orderReturnStateId must be greater than zero", domain.ErrValidation)
+	if err := ValidateUpdateOrderReturnInput(orderReturnID, input); err != nil {
+		return OrderReturn{}, err
 	}
 	return s.repo.UpdateOrderReturn(ctx, orderReturnID, input)
 }

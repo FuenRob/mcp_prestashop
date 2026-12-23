@@ -22,6 +22,59 @@ func NewService(repo Repository, readOnly bool) *Service {
 	}
 }
 
+// ReadOnly reports whether write operations are disabled for this service.
+func (s *Service) ReadOnly() bool {
+	return s.readOnly
+}
+
+// ValidateCreateInput validates and normalizes input for customer creation.
+func ValidateCreateInput(input CreateCustomerInput) (CreateCustomerInput, error) {
+	input.FirstName = strings.TrimSpace(input.FirstName)
+	input.LastName = strings.TrimSpace(input.LastName)
+	input.Email = strings.TrimSpace(input.Email)
+	if input.FirstName == "" {
+		return CreateCustomerInput{}, fmt.Errorf("%w: firstName is required", domain.ErrValidation)
+	}
+	if input.LastName == "" {
+		return CreateCustomerInput{}, fmt.Errorf("%w: lastName is required", domain.ErrValidation)
+	}
+	if input.Email == "" {
+		return CreateCustomerInput{}, fmt.Errorf("%w: email is required", domain.ErrValidation)
+	}
+	if input.Password == "" {
+		return CreateCustomerInput{}, fmt.Errorf("%w: password is required", domain.ErrValidation)
+	}
+	if input.DefaultGroupID <= 0 {
+		return CreateCustomerInput{}, fmt.Errorf("%w: defaultGroupId must be greater than zero", domain.ErrValidation)
+	}
+	if len(input.GroupIDs) == 0 {
+		input.GroupIDs = []int{input.DefaultGroupID}
+	}
+	return input, nil
+}
+
+// ValidateUpdateInput validates inputs for customer partial updates.
+func ValidateUpdateInput(customerID int, input UpdateCustomerInput) error {
+	if customerID <= 0 {
+		return fmt.Errorf("%w: customerId must be greater than zero", domain.ErrValidation)
+	}
+	if input.DefaultGroupID != nil && *input.DefaultGroupID <= 0 {
+		return fmt.Errorf("%w: defaultGroupId must be greater than zero", domain.ErrValidation)
+	}
+	return nil
+}
+
+// ValidateDeleteInput validates inputs for customer deletion.
+func ValidateDeleteInput(customerID int, method DeleteMethod) error {
+	if customerID <= 0 {
+		return fmt.Errorf("%w: customerId must be greater than zero", domain.ErrValidation)
+	}
+	if !method.IsValid() {
+		return fmt.Errorf("%w: deleteMethod must be allow_registration_after or deny_registration_after", domain.ErrValidation)
+	}
+	return nil
+}
+
 // ListCustomers returns a paginated list of customers.
 func (s *Service) ListCustomers(ctx context.Context, params domain.ListParams) (domain.PaginatedResponse[CustomerSummary], error) {
 	if err := params.Validate(); err != nil {
@@ -66,28 +119,11 @@ func (s *Service) CreateCustomer(ctx context.Context, input CreateCustomerInput)
 	if s.readOnly {
 		return Customer{}, domain.ErrReadOnlyMode
 	}
-	input.FirstName = strings.TrimSpace(input.FirstName)
-	input.LastName = strings.TrimSpace(input.LastName)
-	input.Email = strings.TrimSpace(input.Email)
-	if input.FirstName == "" {
-		return Customer{}, fmt.Errorf("%w: firstName is required", domain.ErrValidation)
+	normalized, err := ValidateCreateInput(input)
+	if err != nil {
+		return Customer{}, err
 	}
-	if input.LastName == "" {
-		return Customer{}, fmt.Errorf("%w: lastName is required", domain.ErrValidation)
-	}
-	if input.Email == "" {
-		return Customer{}, fmt.Errorf("%w: email is required", domain.ErrValidation)
-	}
-	if input.Password == "" {
-		return Customer{}, fmt.Errorf("%w: password is required", domain.ErrValidation)
-	}
-	if input.DefaultGroupID <= 0 {
-		return Customer{}, fmt.Errorf("%w: defaultGroupId must be greater than zero", domain.ErrValidation)
-	}
-	if len(input.GroupIDs) == 0 {
-		input.GroupIDs = []int{input.DefaultGroupID}
-	}
-	return s.repo.CreateCustomer(ctx, input)
+	return s.repo.CreateCustomer(ctx, normalized)
 }
 
 // UpdateCustomer partially updates an existing customer.
@@ -95,11 +131,8 @@ func (s *Service) UpdateCustomer(ctx context.Context, customerID int, input Upda
 	if s.readOnly {
 		return Customer{}, domain.ErrReadOnlyMode
 	}
-	if customerID <= 0 {
-		return Customer{}, fmt.Errorf("%w: customerId must be greater than zero", domain.ErrValidation)
-	}
-	if input.DefaultGroupID != nil && *input.DefaultGroupID <= 0 {
-		return Customer{}, fmt.Errorf("%w: defaultGroupId must be greater than zero", domain.ErrValidation)
+	if err := ValidateUpdateInput(customerID, input); err != nil {
+		return Customer{}, err
 	}
 	return s.repo.UpdateCustomer(ctx, customerID, input)
 }
@@ -109,11 +142,8 @@ func (s *Service) DeleteCustomer(ctx context.Context, customerID int, method Del
 	if s.readOnly {
 		return domain.ErrReadOnlyMode
 	}
-	if customerID <= 0 {
-		return fmt.Errorf("%w: customerId must be greater than zero", domain.ErrValidation)
-	}
-	if !method.IsValid() {
-		return fmt.Errorf("%w: deleteMethod must be allow_registration_after or deny_registration_after", domain.ErrValidation)
+	if err := ValidateDeleteInput(customerID, method); err != nil {
+		return err
 	}
 	return s.repo.DeleteCustomer(ctx, customerID, method)
 }

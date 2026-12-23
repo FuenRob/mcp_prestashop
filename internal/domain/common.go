@@ -165,9 +165,9 @@ type PaginatedResponse[T any] struct {
 
 // ShopContext specifies a PrestaShop 9 multishop context override for an Admin API call.
 type ShopContext struct {
-	ShopID      int
-	ShopGroupID int
-	AllShops    bool
+	ShopID      int  `json:"shopId,omitempty"`
+	ShopGroupID int  `json:"shopGroupId,omitempty"`
+	AllShops    bool `json:"allShops,omitempty"`
 }
 
 // IsZero reports whether no multishop context override is configured.

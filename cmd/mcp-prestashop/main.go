@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -48,17 +50,77 @@ func main() {
 		Order:    order.NewService(orderRepo, cfg.ReadOnly),
 	}
 
-	server := mcpserver.New(version, services, logger)
+	server := mcpserver.NewWithOptions(version, services, mcpserver.Options{
+		ReadOnly:      cfg.ReadOnly,
+		DefaultDryRun: cfg.DryRun,
+	}, logger)
 
-	logger.Info("starting mcp-prestashop server",
-		"version", version,
-		"base_url", cfg.BaseURL,
-		"read_only", cfg.ReadOnly,
-		"scopes_count", len(cfg.Scopes),
-	)
+	switch cfg.Transport {
+	case config.TransportStdio:
+		logger.Info("starting mcp-prestashop server",
+			"version", version,
+			"transport", cfg.Transport,
+			"base_url", cfg.BaseURL,
+			"read_only", cfg.ReadOnly,
+			"dry_run", cfg.DryRun,
+			"scopes_count", len(cfg.Scopes),
+		)
 
-	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
-		logger.Error("mcp server stopped with error", "error", err.Error())
+		if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("mcp server stopped with error", "error", err.Error())
+			os.Exit(1)
+		}
+
+	case config.TransportHTTP:
+		httpHandler := mcpserver.NewHTTPHandler(server, mcpserver.HTTPOptions{
+			Version:   version,
+			Path:      cfg.HTTPPath,
+			AuthToken: cfg.HTTPAuthToken,
+			Stateless: cfg.HTTPStateless,
+			Logger:    logger,
+		})
+
+		httpServer := &http.Server{
+			Addr:              cfg.HTTPAddr,
+			Handler:           httpHandler,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+
+		logger.Info("starting mcp-prestashop server",
+			"version", version,
+			"transport", cfg.Transport,
+			"http_addr", cfg.HTTPAddr,
+			"http_path", cfg.HTTPPath,
+			"http_stateless", cfg.HTTPStateless,
+			"http_auth_enabled", cfg.HTTPAuthToken != "",
+			"base_url", cfg.BaseURL,
+			"read_only", cfg.ReadOnly,
+			"dry_run", cfg.DryRun,
+			"scopes_count", len(cfg.Scopes),
+		)
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- httpServer.ListenAndServe()
+		}()
+
+		select {
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := httpServer.Shutdown(shutdownCtx); err != nil {
+				logger.Error("http server shutdown error", "error", err.Error())
+				os.Exit(1)
+			}
+		case err := <-errCh:
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("http server stopped with error", "error", err.Error())
+				os.Exit(1)
+			}
+		}
+
+	default:
+		logger.Error("unsupported MCP transport", "transport", cfg.Transport)
 		os.Exit(1)
 	}
 

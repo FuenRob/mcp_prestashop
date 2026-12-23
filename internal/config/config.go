@@ -13,6 +13,18 @@ import (
 const (
 	// DefaultTimeout is the default HTTP timeout for PrestaShop Admin API requests.
 	DefaultTimeout = 30 * time.Second
+
+	// TransportStdio runs the MCP server over standard input and output.
+	TransportStdio = "stdio"
+	// TransportHTTP runs the MCP server over Streamable HTTP.
+	TransportHTTP = "http"
+
+	// DefaultTransport is the default MCP transport mode.
+	DefaultTransport = TransportStdio
+	// DefaultHTTPAddr is the default listen address when MCP_TRANSPORT=http.
+	DefaultHTTPAddr = "127.0.0.1:8090"
+	// DefaultHTTPPath is the default Streamable HTTP endpoint path.
+	DefaultHTTPPath = "/mcp"
 )
 
 // DefaultScopes are requested when PRESTASHOP_SCOPES is unset and read-only mode is disabled.
@@ -41,17 +53,23 @@ var DefaultReadOnlyScopes = []string{
 
 // Config holds the runtime configuration for the PrestaShop MCP server.
 type Config struct {
-	BaseURL      string
-	ClientID     string
-	ClientSecret string
-	Scopes       []string
-	Timeout      time.Duration
-	ReadOnly     bool
-	InsecureTLS  bool
-	LogLevel     slog.Level
-	ShopID       int
-	ShopGroupID  int
-	AllShops     bool
+	BaseURL       string
+	ClientID      string
+	ClientSecret  string
+	Scopes        []string
+	Timeout       time.Duration
+	ReadOnly      bool
+	DryRun        bool
+	InsecureTLS   bool
+	LogLevel      slog.Level
+	ShopID        int
+	ShopGroupID   int
+	AllShops      bool
+	Transport     string
+	HTTPAddr      string
+	HTTPPath      string
+	HTTPAuthToken string
+	HTTPStateless bool
 }
 
 // Load reads and validates configuration from process environment variables.
@@ -88,7 +106,41 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	dryRun, err := parseOptionalBool(lookup, "PRESTASHOP_DRY_RUN", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	insecureTLS, err := parseOptionalBool(lookup, "PRESTASHOP_INSECURE_TLS", false)
+	if err != nil {
+		return Config{}, err
+	}
+
+	transport := DefaultTransport
+	if rawTransport, exists := lookup("MCP_TRANSPORT"); exists && strings.TrimSpace(rawTransport) != "" {
+		parsed, err := parseTransport(rawTransport)
+		if err != nil {
+			return Config{}, err
+		}
+		transport = parsed
+	}
+
+	httpAddr := DefaultHTTPAddr
+	if rawAddr, exists := lookup("MCP_HTTP_ADDR"); exists && strings.TrimSpace(rawAddr) != "" {
+		httpAddr = strings.TrimSpace(rawAddr)
+	}
+
+	httpPath := DefaultHTTPPath
+	if rawPath, exists := lookup("MCP_HTTP_PATH"); exists && strings.TrimSpace(rawPath) != "" {
+		httpPath = normalizeHTTPPath(rawPath)
+	}
+
+	httpAuthToken := ""
+	if rawToken, exists := lookup("MCP_HTTP_AUTH_TOKEN"); exists {
+		httpAuthToken = strings.TrimSpace(rawToken)
+	}
+
+	httpStateless, err := parseOptionalBool(lookup, "MCP_HTTP_STATELESS", false)
 	if err != nil {
 		return Config{}, err
 	}
@@ -156,17 +208,23 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	return Config{
-		BaseURL:      baseURL,
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-		Scopes:       scopes,
-		Timeout:      timeout,
-		ReadOnly:     readOnly,
-		InsecureTLS:  insecureTLS,
-		LogLevel:     logLevel,
-		ShopID:       shopID,
-		ShopGroupID:  shopGroupID,
-		AllShops:     allShops,
+		BaseURL:       baseURL,
+		ClientID:      clientID,
+		ClientSecret:  clientSecret,
+		Scopes:        scopes,
+		Timeout:       timeout,
+		ReadOnly:      readOnly,
+		DryRun:        dryRun,
+		InsecureTLS:   insecureTLS,
+		LogLevel:      logLevel,
+		ShopID:        shopID,
+		ShopGroupID:   shopGroupID,
+		AllShops:      allShops,
+		Transport:     transport,
+		HTTPAddr:      httpAddr,
+		HTTPPath:      httpPath,
+		HTTPAuthToken: httpAuthToken,
+		HTTPStateless: httpStateless,
 	}, nil
 }
 
@@ -219,6 +277,28 @@ func parseOptionalPositiveInt(lookup func(string) (string, bool), key string) (i
 		return 0, fmt.Errorf("%s must be greater than zero", key)
 	}
 	return val, nil
+}
+
+func parseTransport(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TransportStdio:
+		return TransportStdio, nil
+	case TransportHTTP:
+		return TransportHTTP, nil
+	default:
+		return "", fmt.Errorf("invalid MCP_TRANSPORT %q: expected stdio or http", raw)
+	}
+}
+
+func normalizeHTTPPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return DefaultHTTPPath
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return "/" + trimmed
+	}
+	return trimmed
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {

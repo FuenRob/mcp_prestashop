@@ -11,12 +11,12 @@ A Model Context Protocol (MCP) server written in Go for **PrestaShop 9** using t
                 │   MCP Client (Antigravity / Claude   │
                 │         Desktop / Cursor)            │
                 └──────────────────┬───────────────────┘
-                                   │ JSON-RPC over stdio (stdout/stdin)
+                                   │ JSON-RPC over stdio or Streamable HTTP
                                    ▼
                 ┌──────────────────────────────────────┐
                 │  Inbound Adapter: internal/adapter/  │
                 │              mcpserver               │
-                │  (27 curated tools, schemas, logs)   │
+                │ (27 tools, dry-run, HTTP/Bearer auth)│
                 └──────────────────┬───────────────────┘
                                    │ calls domain services
                                    ▼
@@ -49,17 +49,18 @@ A Model Context Protocol (MCP) server written in Go for **PrestaShop 9** using t
 
 ```text
 mcp-prestashop/
-├── cmd/mcp-prestashop/main.go               # Composition root & stdio server lifecycle
+├── .github/workflows/                       # CI (Linux/macOS/Windows) and tag-triggered Releases
+├── cmd/mcp-prestashop/main.go               # Composition root & stdio/HTTP server lifecycle
 ├── internal/
 │   ├── config/                              # Environment parsing, URL normalization, defaults
 │   ├── domain/
-│   │   ├── common.go                        # Shared pagination, Decimal, typed APIError
+│   │   ├── common.go                        # Shared pagination, Decimal, ShopContext, typed APIError
 │   │   ├── catalog/                         # Products & Categories entities, ports, service
 │   │   ├── customer/                        # Customers entities, ports, service
 │   │   └── order/                           # Customer orders, order states, returns, messages
 │   └── adapter/
 │       ├── prestashop/                      # OAuth2 token provider & Admin API repositories
-│       └── mcpserver/                       # Official Go MCP SDK server & tool registrations
+│       └── mcpserver/                       # Official Go MCP SDK server, tools, dry-run, Streamable HTTP
 ├── .env.example
 ├── go.mod
 └── README.md
@@ -93,6 +94,15 @@ Before running `mcp-prestashop`, configure OAuth2 access in your PrestaShop 9 Ba
 
 ---
 
+## Prebuilt Releases & CI
+
+- **Continuous Integration (`.github/workflows/ci.yml`)**: Every push and pull request targeting `main` runs `go vet`, unit tests (with `-race` on Linux and macOS), and binary builds across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+- **Cross-Platform Releases (`.github/workflows/release.yml`)**: Pushing a version tag (`v*`, e.g. `v1.0.0`) runs the full verification suite, cross-compiles static binaries (`CGO_ENABLED=0`) for `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`, `windows/amd64`, and `windows/arm64`, generates `checksums.txt` (SHA-256), and publishes a GitHub Release automatically.
+
+Download the archive matching your OS/architecture from the repository's **Releases** page, verify its checksum against `checksums.txt`, and extract the binary.
+
+---
+
 ## Building from Source
 
 Requires **Go 1.24+**.
@@ -122,11 +132,42 @@ Copy `.env.example` for reference. All configuration is passed through environme
 | `PRESTASHOP_SCOPES` | No | Full or Read-Only defaults | Space- or comma-separated OAuth2 scopes requested from `/admin-api/access_token`. |
 | `PRESTASHOP_TIMEOUT` | No | `30s` | HTTP timeout in Go duration format (e.g. `15s`, `1m`). |
 | `PRESTASHOP_READ_ONLY` | No | `false` | When `true`, blocks all write/delete operations in domain services and defaults `PRESTASHOP_SCOPES` to read-only scopes. |
+| `PRESTASHOP_DRY_RUN` | No | `false` | When `true`, all mutating and destructive tools default to dry-run mode (validating inputs and returning a preview without sending writes to PrestaShop). |
 | `PRESTASHOP_INSECURE_TLS` | No | `false` | Skip TLS certificate verification (useful for local development stores with self-signed certificates). |
 | `PRESTASHOP_SHOP_ID` | No | — | Multishop context: positive shop ID injected as `shopId=<id>` on Admin API requests. Mutually exclusive with `PRESTASHOP_SHOP_GROUP_ID` and `PRESTASHOP_ALL_SHOPS`. |
 | `PRESTASHOP_SHOP_GROUP_ID` | No | — | Multishop context: positive shop group ID injected as `shopGroupId=<id>` on Admin API requests. Mutually exclusive with `PRESTASHOP_SHOP_ID` and `PRESTASHOP_ALL_SHOPS`. |
 | `PRESTASHOP_ALL_SHOPS` | No | `false` | Multishop context: when `true`, injects `allShops=1` on Admin API requests. Mutually exclusive with `PRESTASHOP_SHOP_ID` and `PRESTASHOP_SHOP_GROUP_ID`. |
+| `MCP_TRANSPORT` | No | `stdio` | MCP transport mode: `stdio` (default, for local desktop/IDE clients) or `http` (Streamable HTTP server). |
+| `MCP_HTTP_ADDR` | No | `127.0.0.1:8090` | Listen address when `MCP_TRANSPORT=http`. |
+| `MCP_HTTP_PATH` | No | `/mcp` | Streamable HTTP endpoint path when `MCP_TRANSPORT=http` (normalized with a leading `/`). |
+| `MCP_HTTP_AUTH_TOKEN` | No | — | Optional static Bearer token required in `Authorization: Bearer <token>` on MCP HTTP requests (not applied to `/healthz`). |
+| `MCP_HTTP_STATELESS` | No | `false` | When `true`, runs Streamable HTTP in stateless mode without tracking `Mcp-Session-Id`. |
 | `LOG_LEVEL` | No | `info` | Structured JSON log level written strictly to `stderr` (`debug`, `info`, `warn`, `error`). |
+
+### Dry-Run Safety Guards
+
+All 12 mutating and destructive tools support dry-run previews without modifying PrestaShop:
+
+- **Global default**: Set `PRESTASHOP_DRY_RUN=true` to make every write/delete call return a preview by default.
+- **Per-call override**: Pass `"dryRun": true` on any write/delete tool call to preview a single operation, or `"dryRun": false` to explicitly execute when `PRESTASHOP_DRY_RUN=true`.
+- **Guard order**: Every mutating call validates multishop context, enforces `PRESTASHOP_READ_ONLY=true` (which always wins over dry-run), and validates domain inputs **before** returning a `DryRunOutput` preview (`dryRun`, `tool`, `method`, `path`, optional `shopContext`, optional `payload`, and `message`). Zero HTTP requests are sent to PrestaShop when dry-run is active.
+
+### Streamable HTTP Transport
+
+Set `MCP_TRANSPORT=http` to expose the MCP server over the official MCP Streamable HTTP transport instead of stdio:
+
+```bash
+export MCP_TRANSPORT=http
+export MCP_HTTP_ADDR=127.0.0.1:8090
+export MCP_HTTP_PATH=/mcp
+export MCP_HTTP_AUTH_TOKEN=your-strong-random-token
+export MCP_HTTP_STATELESS=false
+./bin/mcp-prestashop
+```
+
+- **MCP endpoint**: Mounted at `MCP_HTTP_PATH` (default `/mcp`). When `MCP_HTTP_AUTH_TOKEN` is set, requests must include `Authorization: Bearer <token>` (compared in constant time); unauthorized requests receive `401 Unauthorized` with `WWW-Authenticate: Bearer`.
+- **Health check**: `GET /healthz` returns `200 OK` with `{"status":"ok","version":"..."}` and stays unauthenticated for container/orchestrator probes.
+- **Graceful shutdown**: `SIGINT` / `SIGTERM` triggers a graceful HTTP shutdown with a 10-second drain timeout.
 
 ### Multishop Context
 

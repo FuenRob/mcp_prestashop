@@ -22,6 +22,7 @@ type mockCatalogRepo struct {
 	deletedMode       catalog.CategoryDeleteMode
 	lastShopCtx       domain.ShopContext
 	hasShopCtx        bool
+	writeCalls        int
 }
 
 func (m *mockCatalogRepo) recordCtx(ctx context.Context) {
@@ -50,11 +51,13 @@ func (m *mockCatalogRepo) GetProduct(ctx context.Context, id int) (catalog.Produ
 }
 
 func (m *mockCatalogRepo) CreateProduct(ctx context.Context, in catalog.CreateProductInput) (catalog.Product, error) {
+	m.writeCalls++
 	m.recordCtx(ctx)
 	return catalog.Product{ProductID: 42, Type: in.Type, Enabled: true, Names: in.Names}, nil
 }
 
 func (m *mockCatalogRepo) UpdateProduct(ctx context.Context, id int, in catalog.UpdateProductInput) (catalog.Product, error) {
+	m.writeCalls++
 	m.recordCtx(ctx)
 	enabled := true
 	if in.Enabled != nil {
@@ -64,6 +67,7 @@ func (m *mockCatalogRepo) UpdateProduct(ctx context.Context, id int, in catalog.
 }
 
 func (m *mockCatalogRepo) UpdateProductStock(_ context.Context, id int, in catalog.UpdateProductStockInput) (catalog.Product, error) {
+	m.writeCalls++
 	qty := 10
 	if in.DeltaQuantity != nil {
 		qty += *in.DeltaQuantity
@@ -72,6 +76,7 @@ func (m *mockCatalogRepo) UpdateProductStock(_ context.Context, id int, in catal
 }
 
 func (m *mockCatalogRepo) DeleteProduct(_ context.Context, id int) error {
+	m.writeCalls++
 	m.deletedProductID = id
 	return nil
 }
@@ -89,18 +94,22 @@ func (m *mockCatalogRepo) GetCategory(_ context.Context, id int) (catalog.Catego
 }
 
 func (m *mockCatalogRepo) CreateCategory(_ context.Context, in catalog.CreateCategoryInput) (catalog.Category, error) {
+	m.writeCalls++
 	return catalog.Category{CategoryID: 9, Enabled: true, ParentCategoryID: in.ParentCategoryID, Names: in.Names}, nil
 }
 
 func (m *mockCatalogRepo) UpdateCategory(_ context.Context, id int, in catalog.UpdateCategoryInput) (catalog.Category, error) {
+	m.writeCalls++
 	return catalog.Category{CategoryID: id, Enabled: true, Names: in.Names}, nil
 }
 
 func (m *mockCatalogRepo) SetCategoryStatus(_ context.Context, id int, enabled bool) (catalog.Category, error) {
+	m.writeCalls++
 	return catalog.Category{CategoryID: id, Enabled: enabled}, nil
 }
 
 func (m *mockCatalogRepo) DeleteCategory(_ context.Context, id int, mode catalog.CategoryDeleteMode) error {
+	m.writeCalls++
 	m.deletedCategoryID = id
 	m.deletedMode = mode
 	return nil
@@ -111,6 +120,7 @@ type mockCustomerRepo struct {
 	deletedMethod     customer.DeleteMethod
 	lastShopCtx       domain.ShopContext
 	hasShopCtx        bool
+	writeCalls        int
 }
 
 func (m *mockCustomerRepo) recordCtx(ctx context.Context) {
@@ -145,6 +155,7 @@ func (m *mockCustomerRepo) GetCustomerDetails(_ context.Context, id int) (custom
 }
 
 func (m *mockCustomerRepo) CreateCustomer(_ context.Context, in customer.CreateCustomerInput) (customer.Customer, error) {
+	m.writeCalls++
 	return customer.Customer{
 		CustomerID:     15,
 		FirstName:      in.FirstName,
@@ -157,6 +168,7 @@ func (m *mockCustomerRepo) CreateCustomer(_ context.Context, in customer.CreateC
 }
 
 func (m *mockCustomerRepo) UpdateCustomer(_ context.Context, id int, in customer.UpdateCustomerInput) (customer.Customer, error) {
+	m.writeCalls++
 	last := "Doe"
 	if in.LastName != nil {
 		last = *in.LastName
@@ -165,12 +177,15 @@ func (m *mockCustomerRepo) UpdateCustomer(_ context.Context, id int, in customer
 }
 
 func (m *mockCustomerRepo) DeleteCustomer(_ context.Context, id int, method customer.DeleteMethod) error {
+	m.writeCalls++
 	m.deletedCustomerID = id
 	m.deletedMethod = method
 	return nil
 }
 
-type mockOrderRepo struct{}
+type mockOrderRepo struct {
+	writeCalls int
+}
 
 func (m *mockOrderRepo) ListCustomerOrders(_ context.Context, customerID int) ([]order.CustomerOrder, error) {
 	return []order.CustomerOrder{{CustomerID: customerID, OrderID: 101, OrderStatus: "Payment accepted", OrderProductsCount: 2, TotalPaid: 49.99}}, nil
@@ -193,6 +208,7 @@ func (m *mockOrderRepo) GetOrderReturn(_ context.Context, id int) (order.OrderRe
 }
 
 func (m *mockOrderRepo) UpdateOrderReturn(_ context.Context, id int, in order.UpdateOrderReturnInput) (order.OrderReturn, error) {
+	m.writeCalls++
 	return order.OrderReturn{OrderReturnID: id, CustomerID: 1, OrderID: 101, OrderReturnStateID: in.OrderReturnStateID}, nil
 }
 
@@ -210,16 +226,22 @@ func (m *mockOrderRepo) GetOrderMessage(_ context.Context, id int) (order.OrderM
 
 func setupInMemorySession(t *testing.T, readOnly bool) (*mcp.ClientSession, *mockCatalogRepo, *mockCustomerRepo) {
 	t.Helper()
+	session, catRepo, custRepo, _ := setupInMemorySessionWithOptions(t, mcpserver.Options{ReadOnly: readOnly})
+	return session, catRepo, custRepo
+}
+
+func setupInMemorySessionWithOptions(t *testing.T, opts mcpserver.Options) (*mcp.ClientSession, *mockCatalogRepo, *mockCustomerRepo, *mockOrderRepo) {
+	t.Helper()
 
 	catRepo := &mockCatalogRepo{}
 	custRepo := &mockCustomerRepo{}
 	ordRepo := &mockOrderRepo{}
 
-	server := mcpserver.New("test", mcpserver.Services{
-		Catalog:  catalog.NewService(catRepo, catRepo, readOnly),
-		Customer: customer.NewService(custRepo, readOnly),
-		Order:    order.NewService(ordRepo, readOnly),
-	}, nil)
+	server := mcpserver.NewWithOptions("test", mcpserver.Services{
+		Catalog:  catalog.NewService(catRepo, catRepo, opts.ReadOnly),
+		Customer: customer.NewService(custRepo, opts.ReadOnly),
+		Order:    order.NewService(ordRepo, opts.ReadOnly),
+	}, opts, nil)
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -237,7 +259,7 @@ func setupInMemorySession(t *testing.T, readOnly bool) (*mcp.ClientSession, *moc
 	}
 	t.Cleanup(func() { _ = clientSession.Close() })
 
-	return clientSession, catRepo, custRepo
+	return clientSession, catRepo, custRepo, ordRepo
 }
 
 func firstTextContent(t *testing.T, res *mcp.CallToolResult) string {
@@ -624,4 +646,269 @@ func TestMultishopSchemasAndContextPropagation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDryRunSafetyGuards(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	t.Run("per-call dryRun=true returns preview and performs zero repository writes", func(t *testing.T) {
+		t.Parallel()
+		session, catRepo, custRepo, ordRepo := setupInMemorySessionWithOptions(t, mcpserver.Options{})
+
+		cases := []struct {
+			name       string
+			tool       string
+			args       map[string]any
+			wantMethod string
+			wantPath   string
+			wantShopID int
+		}{
+			{
+				name: "create_product",
+				tool: "create_product",
+				args: map[string]any{
+					"names":  map[string]string{"en-US": "Preview Mug"},
+					"shopId": 2,
+					"dryRun": true,
+				},
+				wantMethod: "POST",
+				wantPath:   "/products",
+				wantShopID: 2,
+			},
+			{
+				name: "update_product",
+				tool: "update_product",
+				args: map[string]any{
+					"productId": 42,
+					"enabled":   false,
+					"dryRun":    true,
+				},
+				wantMethod: "PATCH",
+				wantPath:   "/products/42",
+			},
+			{
+				name: "delete_category",
+				tool: "delete_category",
+				args: map[string]any{
+					"categoryId": 9,
+					"mode":       "associate_only",
+					"dryRun":     true,
+				},
+				wantMethod: "DELETE",
+				wantPath:   "/categories/9/associate_only",
+			},
+			{
+				name: "delete_customer",
+				tool: "delete_customer",
+				args: map[string]any{
+					"customerId":   15,
+					"deleteMethod": "allow_registration_after",
+					"dryRun":       true,
+				},
+				wantMethod: "DELETE",
+				wantPath:   "/customers/15",
+			},
+			{
+				name: "update_order_return",
+				tool: "update_order_return",
+				args: map[string]any{
+					"orderReturnId":      8,
+					"orderReturnStateId": 3,
+					"dryRun":             true,
+				},
+				wantMethod: "PATCH",
+				wantPath:   "/order-returns/8",
+			},
+		}
+
+		for _, tc := range cases {
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      tc.tool,
+				Arguments: tc.args,
+			})
+			if err != nil {
+				t.Fatalf("%s protocol error: %v", tc.name, err)
+			}
+			if res.IsError {
+				t.Fatalf("%s returned error: %s", tc.name, firstTextContent(t, res))
+			}
+
+			var out mcpserver.DryRunOutput
+			if err := json.Unmarshal([]byte(firstTextContent(t, res)), &out); err != nil {
+				t.Fatalf("%s unmarshal DryRunOutput: %v (raw=%s)", tc.name, err, firstTextContent(t, res))
+			}
+			if !out.DryRun {
+				t.Errorf("%s DryRun = false, want true", tc.name)
+			}
+			if out.Tool != tc.tool {
+				t.Errorf("%s Tool = %q, want %q", tc.name, out.Tool, tc.tool)
+			}
+			if out.Method != tc.wantMethod {
+				t.Errorf("%s Method = %q, want %q", tc.name, out.Method, tc.wantMethod)
+			}
+			if out.Path != tc.wantPath {
+				t.Errorf("%s Path = %q, want %q", tc.name, out.Path, tc.wantPath)
+			}
+			if !strings.Contains(out.Message, "Dry-run enabled") {
+				t.Errorf("%s Message = %q, want dry-run notice", tc.name, out.Message)
+			}
+			if tc.wantShopID > 0 {
+				if out.ShopContext == nil || out.ShopContext.ShopID != tc.wantShopID {
+					t.Errorf("%s ShopContext = %+v, want ShopID=%d", tc.name, out.ShopContext, tc.wantShopID)
+				}
+			}
+		}
+
+		if catRepo.writeCalls != 0 || custRepo.writeCalls != 0 || ordRepo.writeCalls != 0 {
+			t.Errorf("expected 0 repository write calls, got catalog=%d customer=%d order=%d",
+				catRepo.writeCalls, custRepo.writeCalls, ordRepo.writeCalls)
+		}
+	})
+
+	t.Run("default dry-run triggers automatically and dryRun=false overrides it", func(t *testing.T) {
+		t.Parallel()
+		session, catRepo, _, _ := setupInMemorySessionWithOptions(t, mcpserver.Options{DefaultDryRun: true})
+
+		// Omitted dryRun uses server default (true).
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "delete_product",
+			Arguments: map[string]any{"productId": 7},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("delete_product default dry-run failed: err=%v text=%s", err, firstTextContent(t, res))
+		}
+		var preview mcpserver.DryRunOutput
+		if err := json.Unmarshal([]byte(firstTextContent(t, res)), &preview); err != nil {
+			t.Fatalf("unmarshal DryRunOutput: %v", err)
+		}
+		if !preview.DryRun || preview.Path != "/products/7" {
+			t.Fatalf("unexpected dry-run preview: %+v", preview)
+		}
+		if catRepo.writeCalls != 0 {
+			t.Fatalf("expected 0 write calls under default dry-run, got %d", catRepo.writeCalls)
+		}
+
+		// Explicit dryRun=false overrides default and performs the write.
+		res, err = session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "delete_product",
+			Arguments: map[string]any{"productId": 7, "dryRun": false},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("delete_product dryRun=false failed: err=%v text=%s", err, firstTextContent(t, res))
+		}
+		var deleted mcpserver.DeleteOutput
+		if err := json.Unmarshal([]byte(firstTextContent(t, res)), &deleted); err != nil {
+			t.Fatalf("unmarshal DeleteOutput: %v", err)
+		}
+		if !deleted.Deleted || deleted.ID != 7 {
+			t.Errorf("unexpected DeleteOutput: %+v", deleted)
+		}
+		if catRepo.writeCalls != 1 || catRepo.deletedProductID != 7 {
+			t.Errorf("expected 1 write call deleting product 7, got calls=%d id=%d", catRepo.writeCalls, catRepo.deletedProductID)
+		}
+	})
+
+	t.Run("validation runs before dry-run preview", func(t *testing.T) {
+		t.Parallel()
+		session, catRepo, custRepo, ordRepo := setupInMemorySessionWithOptions(t, mcpserver.Options{DefaultDryRun: true})
+
+		invalidCalls := []mcp.CallToolParams{
+			{Name: "create_product", Arguments: map[string]any{"names": map[string]string{}, "dryRun": true}},
+			{Name: "update_product", Arguments: map[string]any{"productId": 0, "dryRun": true}},
+			{Name: "update_product_stock", Arguments: map[string]any{"productId": 1, "dryRun": true}},
+			{Name: "delete_category", Arguments: map[string]any{"categoryId": 5, "mode": "bad_mode", "dryRun": true}},
+			{Name: "delete_customer", Arguments: map[string]any{"customerId": 1, "deleteMethod": "bad", "dryRun": true}},
+			{Name: "update_order_return", Arguments: map[string]any{"orderReturnId": 1, "orderReturnStateId": 0, "dryRun": true}},
+		}
+
+		for _, call := range invalidCalls {
+			res, err := session.CallTool(ctx, &call)
+			if err != nil {
+				t.Fatalf("%s returned protocol error: %v", call.Name, err)
+			}
+			if !res.IsError {
+				t.Errorf("%s succeeded with invalid input under dryRun=true, want IsError=true", call.Name)
+			}
+		}
+
+		if catRepo.writeCalls != 0 || custRepo.writeCalls != 0 || ordRepo.writeCalls != 0 {
+			t.Errorf("expected 0 writes on invalid dry-run calls")
+		}
+	})
+
+	t.Run("read-only mode blocks even when dryRun=true", func(t *testing.T) {
+		t.Parallel()
+		session, catRepo, _, _ := setupInMemorySessionWithOptions(t, mcpserver.Options{
+			ReadOnly:      true,
+			DefaultDryRun: true,
+		})
+
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "delete_product",
+			Arguments: map[string]any{"productId": 1, "dryRun": true},
+		})
+		if err != nil {
+			t.Fatalf("protocol error: %v", err)
+		}
+		if !res.IsError {
+			t.Fatalf("expected IsError=true when read-only and dryRun=true")
+		}
+		if !strings.Contains(strings.ToLower(firstTextContent(t, res)), "read-only") {
+			t.Errorf("expected read-only error message, got: %s", firstTextContent(t, res))
+		}
+		if catRepo.writeCalls != 0 {
+			t.Errorf("expected 0 writes in read-only mode, got %d", catRepo.writeCalls)
+		}
+	})
+
+	t.Run("dryRun schema exposed only on the 12 mutating tools", func(t *testing.T) {
+		t.Parallel()
+		session, _, _, _ := setupInMemorySessionWithOptions(t, mcpserver.Options{})
+		listRes, err := session.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+
+		mutating := map[string]bool{
+			"create_product":       true,
+			"update_product":       true,
+			"update_product_stock": true,
+			"delete_product":       true,
+			"create_category":      true,
+			"update_category":      true,
+			"set_category_status":  true,
+			"delete_category":      true,
+			"create_customer":      true,
+			"update_customer":      true,
+			"delete_customer":      true,
+			"update_order_return":  true,
+		}
+
+		for _, tool := range listRes.Tools {
+			raw, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatalf("marshal InputSchema for %s: %v", tool.Name, err)
+			}
+			var schema struct {
+				Properties map[string]any `json:"properties"`
+				Required   []string       `json:"required"`
+			}
+			if err := json.Unmarshal(raw, &schema); err != nil {
+				t.Fatalf("unmarshal InputSchema for %s: %v", tool.Name, err)
+			}
+			_, hasDryRun := schema.Properties["dryRun"]
+			if mutating[tool.Name] {
+				if !hasDryRun {
+					t.Errorf("mutating tool %s missing dryRun property", tool.Name)
+				}
+				if slices.Contains(schema.Required, "dryRun") {
+					t.Errorf("mutating tool %s marks dryRun as required, want optional", tool.Name)
+				}
+			} else if hasDryRun {
+				t.Errorf("read-only tool %s unexpectedly exposes dryRun property", tool.Name)
+			}
+		}
+	})
 }
