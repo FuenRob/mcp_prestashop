@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcp-prestashop/internal/config"
 	"mcp-prestashop/internal/domain"
 	"mcp-prestashop/internal/domain/catalog"
 	"mcp-prestashop/internal/domain/customer"
@@ -24,10 +26,11 @@ type Services struct {
 	Order    *order.Service
 }
 
-// Options configures optional runtime guardrails for the MCP server adapter.
+// Options configures optional runtime guardrails and toolset selection for the MCP server adapter.
 type Options struct {
 	ReadOnly      bool
 	DefaultDryRun bool
+	Toolsets      []string
 }
 
 // DryRunInput provides an optional per-call dry-run override for mutating tools.
@@ -150,11 +153,41 @@ func NewWithOptions(version string, services Services, opts Options, logger *slo
 
 	server.AddReceivingMiddleware(loggingMiddleware(logger))
 
-	registerCatalogTools(server, services.Catalog, opts)
-	registerCustomerTools(server, services.Customer, opts)
-	registerOrderTools(server, services.Order, opts)
+	enabled := enabledToolsets(opts.Toolsets)
+	if enabled[config.ToolsetCatalog] && services.Catalog != nil {
+		registerCatalogTools(server, services.Catalog, opts)
+	}
+	if enabled[config.ToolsetCustomers] && services.Customer != nil {
+		registerCustomerTools(server, services.Customer, opts)
+	}
+	if enabled[config.ToolsetOrders] && services.Order != nil {
+		registerOrderTools(server, services.Order, opts)
+	}
 
 	return server
+}
+
+func enabledToolsets(toolsets []string) map[string]bool {
+	enabled := make(map[string]bool, len(config.AllToolsets))
+	if len(toolsets) == 0 {
+		for _, ts := range config.AllToolsets {
+			enabled[ts] = true
+		}
+		return enabled
+	}
+	for _, raw := range toolsets {
+		ts := strings.ToLower(strings.TrimSpace(raw))
+		if ts == config.ToolsetAll {
+			for _, all := range config.AllToolsets {
+				enabled[all] = true
+			}
+			return enabled
+		}
+		if ts != "" {
+			enabled[ts] = true
+		}
+	}
+	return enabled
 }
 
 func loggingMiddleware(logger *slog.Logger) mcp.Middleware {

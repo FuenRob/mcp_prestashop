@@ -129,7 +129,8 @@ Copy `.env.example` for reference. All configuration is passed through environme
 | `PRESTASHOP_BASE_URL` | Yes | — | Store root URL (e.g. `https://shop.example.com`). Trailing slashes and `/admin-api` suffixes are normalized automatically. |
 | `PRESTASHOP_CLIENT_ID` | Yes | — | OAuth2 Client ID from PrestaShop 9 Back Office. |
 | `PRESTASHOP_CLIENT_SECRET` | Yes | — | OAuth2 Client Secret from PrestaShop 9 Back Office. |
-| `PRESTASHOP_SCOPES` | No | Full or Read-Only defaults | Space- or comma-separated OAuth2 scopes requested from `/admin-api/access_token`. |
+| `PRESTASHOP_TOOLSETS` | No | `all` | Comma- or space-separated domain toolsets to register (`catalog`, `customers`, `orders`, or `all`). When `PRESTASHOP_SCOPES` is unset, default OAuth2 scopes automatically narrow to match only the enabled toolsets. |
+| `PRESTASHOP_SCOPES` | No | Derived from enabled toolsets & `PRESTASHOP_READ_ONLY` | Space- or comma-separated OAuth2 scopes requested from `/admin-api/access_token`. Overrides toolset-derived defaults when set. |
 | `PRESTASHOP_TIMEOUT` | No | `30s` | HTTP timeout in Go duration format (e.g. `15s`, `1m`). |
 | `PRESTASHOP_READ_ONLY` | No | `false` | When `true`, blocks all write/delete operations in domain services and defaults `PRESTASHOP_SCOPES` to read-only scopes. |
 | `PRESTASHOP_DRY_RUN` | No | `false` | When `true`, all mutating and destructive tools default to dry-run mode (validating inputs and returning a preview without sending writes to PrestaShop). |
@@ -143,6 +144,24 @@ Copy `.env.example` for reference. All configuration is passed through environme
 | `MCP_HTTP_AUTH_TOKEN` | No | — | Optional static Bearer token required in `Authorization: Bearer <token>` on MCP HTTP requests (not applied to `/healthz`). |
 | `MCP_HTTP_STATELESS` | No | `false` | When `true`, runs Streamable HTTP in stateless mode without tracking `Mcp-Session-Id`. |
 | `LOG_LEVEL` | No | `info` | Structured JSON log level written strictly to `stderr` (`debug`, `info`, `warn`, `error`). |
+
+### Toolsets (`PRESTASHOP_TOOLSETS`)
+
+Use `PRESTASHOP_TOOLSETS` to expose only the PrestaShop domain blocks your agent needs (valid values: `catalog`, `customers`, `orders`, or `all`; default: `all`):
+
+- **`catalog`** (13 tools): Products and categories.
+- **`customers`** (7 tools): Customer records and profiles.
+- **`orders`** (7 tools): Customer orders, order states, returns, and order messages.
+
+When `PRESTASHOP_SCOPES` is left empty, `mcp-prestashop` automatically derives least-privilege OAuth2 scopes strictly for the enabled toolsets (and respects `PRESTASHOP_READ_ONLY=true`):
+
+| Toolset | Default Scopes (`PRESTASHOP_READ_ONLY=false`) | Read-Only Scopes (`PRESTASHOP_READ_ONLY=true`) |
+|---|---|---|
+| `catalog` | `product_read`, `product_write`, `category_read`, `category_write` | `product_read`, `category_read` |
+| `customers` | `customer_read`, `customer_write` | `customer_read` |
+| `orders` | `order_state_read`, `order_return_read`, `order_return_write`, `order_message_read` | `order_state_read`, `order_return_read`, `order_message_read` |
+
+Setting `PRESTASHOP_SCOPES` explicitly always overrides the derived defaults.
 
 ### Dry-Run Safety Guards
 

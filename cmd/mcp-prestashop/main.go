@@ -53,6 +53,7 @@ func main() {
 	server := mcpserver.NewWithOptions(version, services, mcpserver.Options{
 		ReadOnly:      cfg.ReadOnly,
 		DefaultDryRun: cfg.DryRun,
+		Toolsets:      cfg.Toolsets,
 	}, logger)
 
 	switch cfg.Transport {
@@ -63,6 +64,7 @@ func main() {
 			"base_url", cfg.BaseURL,
 			"read_only", cfg.ReadOnly,
 			"dry_run", cfg.DryRun,
+			"toolsets", cfg.Toolsets,
 			"scopes_count", len(cfg.Scopes),
 		)
 
@@ -96,6 +98,7 @@ func main() {
 			"base_url", cfg.BaseURL,
 			"read_only", cfg.ReadOnly,
 			"dry_run", cfg.DryRun,
+			"toolsets", cfg.Toolsets,
 			"scopes_count", len(cfg.Scopes),
 		)
 

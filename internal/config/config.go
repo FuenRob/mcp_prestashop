@@ -25,7 +25,23 @@ const (
 	DefaultHTTPAddr = "127.0.0.1:8090"
 	// DefaultHTTPPath is the default Streamable HTTP endpoint path.
 	DefaultHTTPPath = "/mcp"
+
+	// ToolsetCatalog enables product and category MCP tools.
+	ToolsetCatalog = "catalog"
+	// ToolsetCustomers enables customer MCP tools.
+	ToolsetCustomers = "customers"
+	// ToolsetOrders enables customer orders, order states, returns, and messages MCP tools.
+	ToolsetOrders = "orders"
+	// ToolsetAll enables all supported domain toolsets.
+	ToolsetAll = "all"
 )
+
+// AllToolsets lists all supported domain toolsets in canonical order.
+var AllToolsets = []string{
+	ToolsetCatalog,
+	ToolsetCustomers,
+	ToolsetOrders,
+}
 
 // DefaultScopes are requested when PRESTASHOP_SCOPES is unset and read-only mode is disabled.
 var DefaultScopes = []string{
@@ -57,6 +73,7 @@ type Config struct {
 	ClientID      string
 	ClientSecret  string
 	Scopes        []string
+	Toolsets      []string
 	Timeout       time.Duration
 	ReadOnly      bool
 	DryRun        bool
@@ -70,6 +87,17 @@ type Config struct {
 	HTTPPath      string
 	HTTPAuthToken string
 	HTTPStateless bool
+}
+
+// HasToolset reports whether the named toolset is enabled in the configuration.
+func (c Config) HasToolset(name string) bool {
+	target := strings.ToLower(strings.TrimSpace(name))
+	for _, ts := range c.Toolsets {
+		if strings.ToLower(strings.TrimSpace(ts)) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // Load reads and validates configuration from process environment variables.
@@ -195,16 +223,21 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		logLevel = parsed
 	}
 
+	toolsets := append([]string(nil), AllToolsets...)
+	if rawToolsets, exists := lookup("PRESTASHOP_TOOLSETS"); exists && strings.TrimSpace(rawToolsets) != "" {
+		parsed, err := parseToolsets(rawToolsets)
+		if err != nil {
+			return Config{}, err
+		}
+		toolsets = parsed
+	}
+
 	var scopes []string
 	if rawScopes, exists := lookup("PRESTASHOP_SCOPES"); exists && strings.TrimSpace(rawScopes) != "" {
 		scopes = parseScopes(rawScopes)
 	}
 	if len(scopes) == 0 {
-		if readOnly {
-			scopes = append([]string(nil), DefaultReadOnlyScopes...)
-		} else {
-			scopes = append([]string(nil), DefaultScopes...)
-		}
+		scopes = DefaultScopesForToolsets(toolsets, readOnly)
 	}
 
 	return Config{
@@ -212,6 +245,7 @@ func LoadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		ClientID:      clientID,
 		ClientSecret:  clientSecret,
 		Scopes:        scopes,
+		Toolsets:      toolsets,
 		Timeout:       timeout,
 		ReadOnly:      readOnly,
 		DryRun:        dryRun,
@@ -334,4 +368,87 @@ func parseScopes(raw string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func parseToolsets(raw string) ([]string, error) {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	selected := make(map[string]bool, len(AllToolsets))
+	hasAll := false
+	tokenCount := 0
+
+	for _, p := range parts {
+		token := strings.ToLower(strings.TrimSpace(p))
+		if token == "" {
+			continue
+		}
+		tokenCount++
+		switch token {
+		case ToolsetAll:
+			hasAll = true
+		case ToolsetCatalog, ToolsetCustomers, ToolsetOrders:
+			selected[token] = true
+		default:
+			return nil, fmt.Errorf("invalid PRESTASHOP_TOOLSETS value %q: valid toolsets are %s, %s, %s, %s",
+				token, ToolsetCatalog, ToolsetCustomers, ToolsetOrders, ToolsetAll)
+		}
+	}
+
+	if tokenCount == 0 || hasAll {
+		return append([]string(nil), AllToolsets...), nil
+	}
+
+	out := make([]string, 0, len(selected))
+	for _, ts := range AllToolsets {
+		if selected[ts] {
+			out = append(out, ts)
+		}
+	}
+	return out, nil
+}
+
+// DefaultScopesForToolsets derives the least-privilege OAuth2 scopes for the given toolsets and read-only mode.
+func DefaultScopesForToolsets(toolsets []string, readOnly bool) []string {
+	enabled := make(map[string]bool, len(AllToolsets))
+	if len(toolsets) == 0 {
+		for _, ts := range AllToolsets {
+			enabled[ts] = true
+		}
+	} else {
+		for _, raw := range toolsets {
+			ts := strings.ToLower(strings.TrimSpace(raw))
+			if ts == ToolsetAll {
+				for _, all := range AllToolsets {
+					enabled[all] = true
+				}
+				break
+			}
+			enabled[ts] = true
+		}
+	}
+
+	scopes := make([]string, 0, len(DefaultScopes))
+	if enabled[ToolsetCatalog] {
+		if readOnly {
+			scopes = append(scopes, "product_read", "category_read")
+		} else {
+			scopes = append(scopes, "product_read", "product_write", "category_read", "category_write")
+		}
+	}
+	if enabled[ToolsetCustomers] {
+		if readOnly {
+			scopes = append(scopes, "customer_read")
+		} else {
+			scopes = append(scopes, "customer_read", "customer_write")
+		}
+	}
+	if enabled[ToolsetOrders] {
+		if readOnly {
+			scopes = append(scopes, "order_state_read", "order_return_read", "order_message_read")
+		} else {
+			scopes = append(scopes, "order_state_read", "order_return_read", "order_return_write", "order_message_read")
+		}
+	}
+	return scopes
 }

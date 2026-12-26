@@ -912,3 +912,137 @@ func TestDryRunSafetyGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestToolsetConditionalRegistration(t *testing.T) {
+	t.Parallel()
+
+	catalogTools := []string{
+		"list_products",
+		"search_products",
+		"get_product",
+		"create_product",
+		"update_product",
+		"update_product_stock",
+		"delete_product",
+		"list_categories",
+		"get_category",
+		"create_category",
+		"update_category",
+		"set_category_status",
+		"delete_category",
+	}
+	customerTools := []string{
+		"list_customers",
+		"search_customers",
+		"get_customer",
+		"get_customer_details",
+		"create_customer",
+		"update_customer",
+		"delete_customer",
+	}
+	orderTools := []string{
+		"list_customer_orders",
+		"list_order_states",
+		"get_order_state",
+		"get_order_return",
+		"update_order_return",
+		"list_order_messages",
+		"get_order_message",
+	}
+
+	allTools := make([]string, 0, len(catalogTools)+len(customerTools)+len(orderTools))
+	allTools = append(allTools, catalogTools...)
+	allTools = append(allTools, customerTools...)
+	allTools = append(allTools, orderTools...)
+
+	customersAndOrders := make([]string, 0, len(customerTools)+len(orderTools))
+	customersAndOrders = append(customersAndOrders, customerTools...)
+	customersAndOrders = append(customersAndOrders, orderTools...)
+
+	tests := []struct {
+		name      string
+		opts      mcpserver.Options
+		wantTools []string
+	}{
+		{
+			name:      "catalog only registers 13 catalog tools",
+			opts:      mcpserver.Options{Toolsets: []string{"catalog"}},
+			wantTools: catalogTools,
+		},
+		{
+			name:      "customers only registers 7 customer tools",
+			opts:      mcpserver.Options{Toolsets: []string{"customers"}},
+			wantTools: customerTools,
+		},
+		{
+			name:      "orders only registers 7 order tools",
+			opts:      mcpserver.Options{Toolsets: []string{"orders"}},
+			wantTools: orderTools,
+		},
+		{
+			name:      "customers and orders registers 14 tools with no catalog tools",
+			opts:      mcpserver.Options{Toolsets: []string{"customers", "orders"}},
+			wantTools: customersAndOrders,
+		},
+		{
+			name:      "empty options registers all 27 tools",
+			opts:      mcpserver.Options{},
+			wantTools: allTools,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			session, _, _, _ := setupInMemorySessionWithOptions(t, tc.opts)
+			listRes, err := session.ListTools(context.Background(), nil)
+			if err != nil {
+				t.Fatalf("ListTools: %v", err)
+			}
+
+			got := make([]string, 0, len(listRes.Tools))
+			for _, tool := range listRes.Tools {
+				got = append(got, tool.Name)
+			}
+			slices.Sort(got)
+
+			want := slices.Clone(tc.wantTools)
+			slices.Sort(want)
+
+			if !slices.Equal(got, want) {
+				t.Errorf("registered tools (%d) = %v, want (%d) = %v", len(got), got, len(want), want)
+			}
+		})
+	}
+
+	t.Run("nil services are skipped safely", func(t *testing.T) {
+		t.Parallel()
+		catRepo := &mockCatalogRepo{}
+		server := mcpserver.NewWithOptions("test", mcpserver.Services{
+			Catalog: catalog.NewService(catRepo, catRepo, false),
+		}, mcpserver.Options{}, nil)
+
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		ctx := context.Background()
+		serverSession, err := server.Connect(ctx, serverTransport, nil)
+		if err != nil {
+			t.Fatalf("server.Connect: %v", err)
+		}
+		t.Cleanup(func() { _ = serverSession.Close() })
+
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+		clientSession, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		t.Cleanup(func() { _ = clientSession.Close() })
+
+		listRes, err := clientSession.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		if len(listRes.Tools) != len(catalogTools) {
+			t.Fatalf("tool count = %d, want %d", len(listRes.Tools), len(catalogTools))
+		}
+	})
+}

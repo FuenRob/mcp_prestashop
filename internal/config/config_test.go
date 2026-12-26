@@ -101,6 +101,9 @@ func TestLoadFromLookup_DefaultsAndNormalization(t *testing.T) {
 			if !reflect.DeepEqual(cfg.Scopes, DefaultScopes) {
 				t.Errorf("Scopes = %v, want %v", cfg.Scopes, DefaultScopes)
 			}
+			if !reflect.DeepEqual(cfg.Toolsets, AllToolsets) {
+				t.Errorf("Toolsets = %v, want %v", cfg.Toolsets, AllToolsets)
+			}
 		})
 	}
 }
@@ -486,6 +489,26 @@ func TestLoadFromLookup_ValidationErrors(t *testing.T) {
 			},
 			wantErr: "at most one of PRESTASHOP_SHOP_ID, PRESTASHOP_SHOP_GROUP_ID, or PRESTASHOP_ALL_SHOPS",
 		},
+		{
+			name: "invalid toolset name",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_TOOLSETS":      "catalog,inventory",
+			},
+			wantErr: "invalid PRESTASHOP_TOOLSETS value \"inventory\": valid toolsets are catalog, customers, orders, all",
+		},
+		{
+			name: "invalid toolset combined with all",
+			env: map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "a",
+				"PRESTASHOP_CLIENT_SECRET": "b",
+				"PRESTASHOP_TOOLSETS":      "all,shipping",
+			},
+			wantErr: "invalid PRESTASHOP_TOOLSETS value \"shipping\"",
+		},
 	}
 
 	for _, tc := range tests {
@@ -499,5 +522,140 @@ func TestLoadFromLookup_ValidationErrors(t *testing.T) {
 				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadFromLookup_ToolsetsAndDerivedScopes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		extraEnv     map[string]string
+		wantToolsets []string
+		wantScopes   []string
+	}{
+		{
+			name:         "default empty toolsets enables all with full scopes",
+			extraEnv:     map[string]string{},
+			wantToolsets: []string{ToolsetCatalog, ToolsetCustomers, ToolsetOrders},
+			wantScopes:   DefaultScopes,
+		},
+		{
+			name:         "explicit all enables all with full scopes",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": "all"},
+			wantToolsets: []string{ToolsetCatalog, ToolsetCustomers, ToolsetOrders},
+			wantScopes:   DefaultScopes,
+		},
+		{
+			name:         "explicit ALL with mixed casing and extra items",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": "  Catalog, ALL "},
+			wantToolsets: []string{ToolsetCatalog, ToolsetCustomers, ToolsetOrders},
+			wantScopes:   DefaultScopes,
+		},
+		{
+			name:         "single catalog toolset derives catalog read/write scopes",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": "catalog"},
+			wantToolsets: []string{ToolsetCatalog},
+			wantScopes:   []string{"product_read", "product_write", "category_read", "category_write"},
+		},
+		{
+			name: "single catalog toolset in read-only mode derives catalog read scopes",
+			extraEnv: map[string]string{
+				"PRESTASHOP_TOOLSETS":  "catalog",
+				"PRESTASHOP_READ_ONLY": "true",
+			},
+			wantToolsets: []string{ToolsetCatalog},
+			wantScopes:   []string{"product_read", "category_read"},
+		},
+		{
+			name:         "single customers toolset derives customer read/write scopes",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": "customers"},
+			wantToolsets: []string{ToolsetCustomers},
+			wantScopes:   []string{"customer_read", "customer_write"},
+		},
+		{
+			name: "single customers toolset in read-only mode derives customer read scope",
+			extraEnv: map[string]string{
+				"PRESTASHOP_TOOLSETS":  "customers",
+				"PRESTASHOP_READ_ONLY": "true",
+			},
+			wantToolsets: []string{ToolsetCustomers},
+			wantScopes:   []string{"customer_read"},
+		},
+		{
+			name:         "single orders toolset derives order read/write scopes",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": "orders"},
+			wantToolsets: []string{ToolsetOrders},
+			wantScopes:   []string{"order_state_read", "order_return_read", "order_return_write", "order_message_read"},
+		},
+		{
+			name: "single orders toolset in read-only mode derives order read scopes",
+			extraEnv: map[string]string{
+				"PRESTASHOP_TOOLSETS":  "orders",
+				"PRESTASHOP_READ_ONLY": "true",
+			},
+			wantToolsets: []string{ToolsetOrders},
+			wantScopes:   []string{"order_state_read", "order_return_read", "order_message_read"},
+		},
+		{
+			name:         "multiple toolsets with mixed separators, duplicates, and casing normalize to canonical order",
+			extraEnv:     map[string]string{"PRESTASHOP_TOOLSETS": " ORDERS,  Customers  orders,CUSTOMERS "},
+			wantToolsets: []string{ToolsetCustomers, ToolsetOrders},
+			wantScopes:   []string{"customer_read", "customer_write", "order_state_read", "order_return_read", "order_return_write", "order_message_read"},
+		},
+		{
+			name: "explicit PRESTASHOP_SCOPES overrides toolset-derived defaults",
+			extraEnv: map[string]string{
+				"PRESTASHOP_TOOLSETS":  "catalog",
+				"PRESTASHOP_READ_ONLY": "true",
+				"PRESTASHOP_SCOPES":    "product_read, customer_read",
+			},
+			wantToolsets: []string{ToolsetCatalog},
+			wantScopes:   []string{"product_read", "customer_read"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"PRESTASHOP_BASE_URL":      "https://shop.example.com",
+				"PRESTASHOP_CLIENT_ID":     "cid",
+				"PRESTASHOP_CLIENT_SECRET": "csecret",
+			}
+			for k, v := range tc.extraEnv {
+				env[k] = v
+			}
+
+			cfg, err := LoadFromLookup(mapLookup(env))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(cfg.Toolsets, tc.wantToolsets) {
+				t.Errorf("Toolsets = %v, want %v", cfg.Toolsets, tc.wantToolsets)
+			}
+			if !reflect.DeepEqual(cfg.Scopes, tc.wantScopes) {
+				t.Errorf("Scopes = %v, want %v", cfg.Scopes, tc.wantScopes)
+			}
+		})
+	}
+}
+
+func TestConfig_HasToolset(t *testing.T) {
+	t.Parallel()
+
+	cfg := Config{Toolsets: []string{ToolsetCatalog, ToolsetOrders}}
+
+	if !cfg.HasToolset(ToolsetCatalog) {
+		t.Errorf("HasToolset(catalog) = false, want true")
+	}
+	if !cfg.HasToolset("  ORDERS ") {
+		t.Errorf("HasToolset(ORDERS) = false, want true")
+	}
+	if cfg.HasToolset(ToolsetCustomers) {
+		t.Errorf("HasToolset(customers) = true, want false")
+	}
+	if cfg.HasToolset("unknown") {
+		t.Errorf("HasToolset(unknown) = true, want false")
 	}
 }
